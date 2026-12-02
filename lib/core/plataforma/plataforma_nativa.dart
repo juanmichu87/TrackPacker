@@ -10,6 +10,13 @@ void quitarPantallaCarga() {}
 /// En Android/iOS el teclado ya ajusta la vista.
 void prepararTeclado() {}
 
+/// En Android/iOS el selector de imágenes ya entrega JPEG (con `imageQuality`).
+Future<Uint8List> convertirAJpeg(
+  Uint8List bytes, {
+  int ladoMaximo = 1280,
+  double calidad = 0.6,
+}) async => bytes;
+
 /// Vibración corta (lectura correcta) o larga (error o duplicado).
 void vibrar({bool larga = false}) {
   larga ? HapticFeedback.heavyImpact() : HapticFeedback.mediumImpact();

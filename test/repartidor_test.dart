@@ -38,6 +38,17 @@ class _RepoFalso implements RepartidorRepository {
   );
 
   @override
+  Future<List<FotoEntrega>> fotosDeTienda(String repartoId, String tiendaId) async => [
+    if (tiendaId == 't1')
+      FotoEntrega(
+        id: 'f1',
+        ruta: 'r1/1-a.jpg',
+        creadoEn: DateTime(2026, 12, 2, 14, 35),
+        numBultos: 3,
+      ),
+  ];
+
+  @override
   Future<List<TiendaElegible>> tiendasElegibles(Set<String> excluir) async => const [
     TiendaElegible(id: 't3', nombre: 'Tienda de otra franja'),
     TiendaElegible(id: 't9', nombre: 'Tienda de otra ruta'),
@@ -82,9 +93,21 @@ void main() {
     expect(find.text('Terminar tienda'), findsOneWidget);
     expect(find.byType(AppBar), findsNothing);
 
+    // Fotos de la tienda: fecha (día_mes_año) como título y su formato
+    expect(find.text('Fotos de entrega (1)'), findsOneWidget);
+    expect(find.text('02_12_2026'), findsOneWidget);
+    expect(find.text('JPEG · 14:35 · 3 bultos'), findsOneWidget);
+
     // Si la etiqueta no se puede leer: lo que queda en el camión se entrega a mano
     expect(find.text('Quedan en el camión (2)'), findsOneWidget);
-    expect(find.byTooltip('Leer desde foto'), findsOneWidget);
+    // Un solo botón de cámara: leer el código o hacer la foto de entrega
+    expect(find.text('Foto de entrega'), findsNothing);
+    await tester.tap(find.byTooltip('Fotos'));
+    await tester.pumpAndSettle();
+    expect(find.text('Leer código desde foto'), findsOneWidget);
+    expect(find.text('Foto de entrega'), findsOneWidget);
+    await tester.tapAt(Offset.zero);
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(TextButton, 'Entregar').first);
     await tester.pumpAndSettle();
     expect(find.text('Entregar sin escanear'), findsOneWidget);

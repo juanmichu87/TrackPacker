@@ -487,6 +487,8 @@ class EntradaManual extends StatefulWidget {
     super.key,
     required this.alEnviar,
     this.alLeerFoto,
+    this.alFotoEntrega,
+    this.subiendoFoto = false,
     this.formatos,
     this.aceptar,
   });
@@ -497,6 +499,13 @@ class EntradaManual extends StatefulWidget {
   /// Si se da, aparece un botón de cámara para leer el código desde una foto
   /// (la foto enfoca mejor que el vídeo: lee etiquetas que en vivo cuestan).
   final void Function(LecturaCodigo lectura)? alLeerFoto;
+
+  /// Si se da (entrega en tienda), el botón de cámara abre un menú para elegir
+  /// entre leer el código desde una foto o hacer la foto de entrega.
+  final VoidCallback? alFotoEntrega;
+
+  /// Se está subiendo la foto de entrega: el botón de cámara muestra la rueda.
+  final bool subiendoFoto;
   final List<String>? formatos;
   final bool Function(String valor)? aceptar;
 
@@ -560,19 +569,40 @@ class _EntradaManualState extends State<EntradaManual> {
         child: Row(
           children: [
             if (widget.alLeerFoto != null) ...[
-              _analizando
-                  ? const SizedBox.square(
-                      dimension: 40,
-                      child: Padding(
-                        padding: EdgeInsets.all(10),
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                    )
-                  : IconButton.filledTonal(
-                      tooltip: 'Leer desde foto',
+              if (_analizando || widget.subiendoFoto)
+                const SizedBox.square(
+                  dimension: 40,
+                  child: Padding(
+                    padding: EdgeInsets.all(10),
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
+              else if (widget.alFotoEntrega == null)
+                IconButton.filledTonal(
+                  tooltip: 'Leer desde foto',
+                  onPressed: _foto,
+                  icon: const Icon(Icons.add_a_photo_outlined),
+                )
+              else
+                MenuAnchor(
+                  menuChildren: [
+                    MenuItemButton(
+                      leadingIcon: const Icon(Icons.qr_code_scanner),
                       onPressed: _foto,
-                      icon: const Icon(Icons.add_a_photo_outlined),
+                      child: const Text('Leer código desde foto'),
                     ),
+                    MenuItemButton(
+                      leadingIcon: const Icon(Icons.photo_camera_outlined),
+                      onPressed: widget.alFotoEntrega,
+                      child: const Text('Foto de entrega'),
+                    ),
+                  ],
+                  builder: (context, menu, _) => IconButton.filledTonal(
+                    tooltip: 'Fotos',
+                    onPressed: () => menu.isOpen ? menu.close() : menu.open(),
+                    icon: const Icon(Icons.add_a_photo_outlined),
+                  ),
+                ),
               const SizedBox(width: 8),
             ],
             Expanded(

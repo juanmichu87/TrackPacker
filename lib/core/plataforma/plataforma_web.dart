@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:image_picker/image_picker.dart';
 import 'package:web/web.dart' as web;
@@ -36,6 +38,36 @@ void prepararTeclado() {
       }).toJS,
     );
   } catch (_) {}
+}
+
+/// Convierte a JPEG cualquier imagen que el navegador sepa abrir (PNG, WebP,
+/// HEIC en Safari…), con el lado mayor como mucho de `ladoMaximo` px. El
+/// almacén de fotos solo admite JPEG y WebP.
+Future<Uint8List> convertirAJpeg(
+  Uint8List bytes, {
+  int ladoMaximo = 1280,
+  double calidad = 0.6,
+}) async {
+  final imagen = await web.window.createImageBitmap(web.Blob([bytes.toJS].toJS)).toDart;
+  final escala = min(1.0, ladoMaximo / max(imagen.width, imagen.height));
+  final ancho = max(1, (imagen.width * escala).round());
+  final alto = max(1, (imagen.height * escala).round());
+  final lienzo = web.HTMLCanvasElement()
+    ..width = ancho
+    ..height = alto;
+  final dibujo = lienzo.getContext('2d')! as web.CanvasRenderingContext2D;
+  // Fondo blanco: las zonas transparentes de un PNG saldrían negras en JPEG
+  dibujo
+    ..fillStyle = 'white'.toJS
+    ..fillRect(0, 0, ancho, alto)
+    ..drawImage(imagen, 0, 0, ancho, alto);
+  imagen.close();
+
+  final listo = Completer<web.Blob?>();
+  lienzo.toBlob(((web.Blob? b) => listo.complete(b)).toJS, 'image/jpeg', calidad.toJS);
+  final jpeg = await listo.future;
+  if (jpeg == null) throw StateError('No se pudo convertir la imagen');
+  return (await jpeg.arrayBuffer().toDart).toDart.asUint8List();
 }
 
 /// Vibración corta (lectura correcta) o larga (error o duplicado). Los

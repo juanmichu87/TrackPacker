@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -565,8 +566,30 @@ class _EntregaTiendaPageState extends ConsumerState<EntregaTiendaPage> {
   /// reiniciarla en el navegador puede dejarla abierta pero sin leer.
   final _claveEscaner = GlobalKey();
   AvisoLectura? _aviso;
-  int _fotos = 0;
   bool _subiendoFoto = false;
+
+  /// Fotos de entrega de esta tienda, la más reciente primero.
+  List<FotoEntrega> _fotos = [];
+
+  /// Imágenes ya vistas o subidas desde aquí (no se vuelven a descargar).
+  final _imagenes = <String, Uint8List>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _cargarFotos();
+  }
+
+  Future<void> _cargarFotos() async {
+    try {
+      final fotos = await ref
+          .read(repartidorRepositoryProvider)
+          .fotosDeTienda(widget.datos.reparto.id, widget.tienda.id);
+      if (mounted) setState(() => _fotos = fotos);
+    } catch (_) {
+      // Sin conexión: se ven solo las que se suban ahora
+    }
+  }
 
   /// false: se escanean bultos para entregarlos. true: se escanean paquetes que
   /// la tienda da al repartidor para devolver.
@@ -700,37 +723,110 @@ class _EntregaTiendaPageState extends ConsumerState<EntregaTiendaPage> {
     }
   }
 
+  /// Hacer o elegir la foto, verla antes de subirla y decidir: subirla, hacer
+  /// otra o cancelar sin subir nada.
   Future<void> _foto() async {
-    final XFile? foto;
-    try {
-      foto = await ImagePicker().pickImage(
-        source: ImageSource.camera,
-        maxWidth: 1600,
-        imageQuality: 70,
+    while (true) {
+      final XFile? foto;
+      try {
+        foto = await ImagePicker().pickImage(
+          source: ImageSource.camera,
+          maxWidth: 1280,
+          imageQuality: 60,
+        );
+      } catch (_) {
+        if (mounted) mostrarMensaje(context, 'No se pudo abrir la cámara.', error: true);
+        return;
+      }
+      if (foto == null || !mounted) return;
+
+      // El almacén solo admite JPEG: cualquier foto (PNG, WebP…) se convierte
+      final Uint8List jpeg;
+      try {
+        jpeg = await convertirAJpeg(await foto.readAsBytes());
+      } catch (_) {
+        if (mounted) {
+          mostrarMensaje(
+            context,
+            'No se pudo abrir esa imagen. Prueba con otra foto (JPEG o PNG).',
+            error: true,
+          );
+        }
+        return;
+      }
+      if (!mounted) return;
+
+      final decision = await mostrarPanel<_DecisionFoto>(
+        context,
+        builder: (_) => _VistaPreviaFoto(
+          imagen: jpeg,
+          titulo: tituloFoto(DateTime.now()),
+          detalle: 'JPEG · ${(jpeg.length / 1024).ceil()} KB',
+          previa: true,
+        ),
       );
-    } catch (_) {
-      if (mounted) mostrarMensaje(context, 'No se pudo abrir la cámara.', error: true);
-      return;
+      if (!mounted) return;
+      switch (decision) {
+        case _DecisionFoto.otra:
+          continue;
+        case _DecisionFoto.subir:
+          await _subirFoto(jpeg);
+          return;
+        case _DecisionFoto.cancelar || null:
+          return;
+      }
     }
-    if (foto == null || !mounted) return;
+  }
+
+  Future<void> _subirFoto(Uint8List jpeg) async {
     setState(() => _subiendoFoto = true);
-    final ok = await ejecutar(
-      context,
-      () => ref
+    FotoEntrega? subida;
+    await ejecutar(context, () async {
+      subida = await ref
           .read(repartidorRepositoryProvider)
           .subirFoto(
             repartoId: widget.datos.reparto.id,
             tiendaId: widget.tienda.id,
-            foto: foto!,
+            jpeg: jpeg,
             numBultos: _entregadosAqui.length,
-          ),
-      exito: 'Foto de entrega guardada',
-    );
+          );
+    });
     if (!mounted) return;
+    final foto = subida;
     setState(() {
       _subiendoFoto = false;
-      if (ok) _fotos++;
+      if (foto != null) {
+        _imagenes[foto.ruta] = jpeg;
+        _fotos = [foto, ..._fotos];
+      }
     });
+    if (foto != null) {
+      _avisar(AvisoLectura('Foto ${foto.titulo} guardada', TipoAviso.correcto));
+    }
+  }
+
+  /// Ver una foto ya guardada (se descarga la primera vez).
+  Future<void> _verFoto(FotoEntrega foto) async {
+    var imagen = _imagenes[foto.ruta];
+    if (imagen == null) {
+      try {
+        imagen = await ref.read(repartidorRepositoryProvider).descargarFoto(foto.ruta);
+        _imagenes[foto.ruta] = imagen;
+      } catch (e) {
+        if (mounted) mostrarMensaje(context, mensajeError(e), error: true);
+        return;
+      }
+    }
+    if (!mounted) return;
+    await mostrarPanel<void>(
+      context,
+      builder: (_) => _VistaPreviaFoto(
+        imagen: imagen!,
+        titulo: foto.titulo,
+        detalle: _detalleFoto(foto),
+        previa: false,
+      ),
+    );
   }
 
   @override
@@ -798,28 +894,21 @@ class _EntregaTiendaPageState extends ConsumerState<EntregaTiendaPage> {
               entregados: entregadosAqui,
               enCamion: widget.bultos.where((b) => b.estado == 'cargado').toList(),
               alEntregarAMano: _entregarAMano,
+              fotos: _fotos,
+              imagenes: _imagenes,
+              alVerFoto: _verFoto,
             ),
       entradaManual: EntradaManual(
         alEnviar: (t) => _leido(LecturaCodigo(t, null)),
         alLeerFoto: _leido,
+        // El mismo icono de cámara sirve para la foto de entrega (menú)
+        alFotoEntrega: _foto,
+        subiendoFoto: _subiendoFoto,
         formatos: formatosDeReglas(widget.datos.reglas),
         aceptar: (v) => extraerIdConReglas(v, widget.datos.reglas) is IdValido,
       ),
       pie: _BarraAcciones(
         children: [
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: _subiendoFoto ? null : _foto,
-              icon: _subiendoFoto
-                  ? const SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.photo_camera),
-              label: Text(_fotos == 0 ? 'Foto de entrega' : 'Otra foto ($_fotos)'),
-            ),
-          ),
-          const SizedBox(width: 12),
           Expanded(
             child: FilledButton.icon(
               onPressed: widget.alTerminar ?? () => Navigator.pop(context),
@@ -1264,6 +1353,86 @@ class _ListaBultos extends StatelessWidget {
   }
 }
 
+String _detalleFoto(FotoEntrega f) {
+  final hora = fechaHora(f.creadoEn).substring(11);
+  final bultos = f.numBultos == null ? '' : ' · ${cantidad(f.numBultos!, 'bulto')}';
+  return '${f.formato} · $hora$bultos';
+}
+
+enum _DecisionFoto { subir, otra, cancelar }
+
+/// La foto en grande. `previa`: aún no se ha subido, con los botones para
+/// subirla, hacer otra o cancelar.
+class _VistaPreviaFoto extends StatelessWidget {
+  const _VistaPreviaFoto({
+    required this.imagen,
+    required this.titulo,
+    required this.detalle,
+    required this.previa,
+  });
+
+  final Uint8List imagen;
+  final String titulo;
+  final String detalle;
+  final bool previa;
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final alto = MediaQuery.sizeOf(context).height;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(previa ? 'Revisa la foto' : titulo, style: tema.textTheme.titleLarge),
+            Text(previa ? '$titulo · $detalle' : detalle, style: tema.textTheme.bodySmall),
+            const SizedBox(height: 12),
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: alto * 0.55),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.memory(imagen, fit: BoxFit.contain),
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (previa) ...[
+              FilledButton.icon(
+                onPressed: () => Navigator.pop(context, _DecisionFoto.subir),
+                icon: const Icon(Icons.cloud_upload_outlined),
+                label: const Text('Subir foto'),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => Navigator.pop(context, _DecisionFoto.otra),
+                      icon: const Icon(Icons.replay),
+                      label: const Text('Hacer otra'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextButton.icon(
+                      onPressed: () => Navigator.pop(context, _DecisionFoto.cancelar),
+                      icon: const Icon(Icons.delete_outline),
+                      label: const Text('Descartar'),
+                    ),
+                  ),
+                ],
+              ),
+            ] else
+              OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cerrar')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Hora del bulto y, si aún no ha llegado a la base de datos, «sin enviar».
 String _hora(BultoReparto b) {
   final hora = fechaHora(b.entregadoEn ?? b.cargadoEn).substring(11);
@@ -1405,11 +1574,19 @@ class _ListaEntrega extends StatelessWidget {
     required this.entregados,
     required this.enCamion,
     required this.alEntregarAMano,
+    this.fotos = const [],
+    this.imagenes = const {},
+    this.alVerFoto,
   });
 
   final List<BultoReparto> entregados;
   final List<BultoReparto> enCamion;
   final void Function(BultoReparto) alEntregarAMano;
+  final List<FotoEntrega> fotos;
+
+  /// Miniaturas disponibles sin descargar (fotos subidas desde aquí).
+  final Map<String, Uint8List> imagenes;
+  final void Function(FotoEntrega)? alVerFoto;
 
   @override
   Widget build(BuildContext context) {
@@ -1432,6 +1609,27 @@ class _ListaEntrega extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.only(bottom: 8),
       children: [
+        if (fotos.isNotEmpty) ...[
+          titulo('Fotos de entrega (${fotos.length})'),
+          for (final f in fotos)
+            ListTile(
+              dense: true,
+              leading: SizedBox.square(
+                dimension: 40,
+                child: imagenes[f.ruta] != null
+                    ? ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: Image.memory(imagenes[f.ruta]!, fit: BoxFit.cover),
+                      )
+                    : const Icon(Icons.photo_outlined),
+              ),
+              title: Text(f.titulo, style: const TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: Text(_detalleFoto(f)),
+              trailing: const Icon(Icons.visibility_outlined),
+              onTap: alVerFoto == null ? null : () => alVerFoto!(f),
+            ),
+          const Divider(height: 24),
+        ],
         titulo('Entregados en esta tienda (${entregados.length})'),
         if (entregados.isEmpty)
           const Padding(

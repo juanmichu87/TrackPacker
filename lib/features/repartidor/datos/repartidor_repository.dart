@@ -1,7 +1,7 @@
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/codigos.dart';
@@ -166,6 +166,39 @@ class BultoReparto {
 
   /// Leído en el móvil pero aún no guardado en la base de datos (sin conexión).
   final bool sinEnviar;
+}
+
+/// Título de una foto: su fecha como «día_mes_año» (p. ej. 02_12_2026).
+String tituloFoto(DateTime fecha) {
+  String dos(int n) => n.toString().padLeft(2, '0');
+  return '${dos(fecha.day)}_${dos(fecha.month)}_${fecha.year}';
+}
+
+/// Foto de entrega ya guardada.
+class FotoEntrega {
+  const FotoEntrega({required this.id, required this.ruta, required this.creadoEn, this.numBultos});
+
+  factory FotoEntrega.fromJson(Json j) => FotoEntrega(
+    id: j['id'] as String,
+    ruta: j['ruta_storage'] as String,
+    creadoEn: DateTime.parse(j['creado_en'] as String).toLocal(),
+    numBultos: (j['num_bultos'] as num?)?.toInt(),
+  );
+
+  final String id;
+
+  /// Ruta del archivo en el almacén de fotos.
+  final String ruta;
+  final DateTime creadoEn;
+  final int? numBultos;
+
+  String get titulo => tituloFoto(creadoEn);
+
+  /// Formato del archivo según su extensión (JPEG, WEBP…).
+  String get formato {
+    final ext = ruta.split('.').last.toLowerCase();
+    return ext == 'jpg' || ext == 'jpeg' ? 'JPEG' : ext.toUpperCase();
+  }
 }
 
 /// Todo lo que necesita la pantalla de un reparto, cargado de una vez.
@@ -399,29 +432,46 @@ class RepartidorRepository {
         params: {'p_reparto_id': repartoId, 'p_forzoso': forzoso, 'p_motivo': motivo},
       ) as num).toInt();
 
-  /// Sube la foto de entrega de una tienda.
-  Future<void> subirFoto({
+  /// Fotos de entrega de una tienda en este reparto, la más reciente primero.
+  Future<List<FotoEntrega>> fotosDeTienda(String repartoId, String tiendaId) async =>
+      (await _db
+              .from('fotos_entrega')
+              .select('id, ruta_storage, creado_en, num_bultos')
+              .eq('reparto_id', repartoId)
+              .eq('tienda_id', tiendaId)
+              .order('creado_en', ascending: false))
+          .map(FotoEntrega.fromJson)
+          .toList();
+
+  /// Sube la foto de entrega de una tienda. `jpeg`: la imagen ya convertida a
+  /// JPEG (el almacén solo admite JPEG y WebP).
+  Future<FotoEntrega> subirFoto({
     required String repartoId,
     required String tiendaId,
-    required XFile foto,
+    required Uint8List jpeg,
     required int numBultos,
   }) async {
     final aleatorio = Random().nextInt(1 << 32).toRadixString(16);
     final ruta = '$repartoId/${DateTime.now().millisecondsSinceEpoch}-$aleatorio.jpg';
     await _db.storage
         .from('entregas')
-        .uploadBinary(
-          ruta,
-          await foto.readAsBytes(),
-          fileOptions: const FileOptions(contentType: 'image/jpeg'),
-        );
-    await _db.from('fotos_entrega').insert({
-      'reparto_id': repartoId,
-      'tienda_id': tiendaId,
-      'ruta_storage': ruta,
-      'num_bultos': numBultos,
-    });
+        .uploadBinary(ruta, jpeg, fileOptions: const FileOptions(contentType: 'image/jpeg'));
+    return FotoEntrega.fromJson(
+      await _db
+          .from('fotos_entrega')
+          .insert({
+            'reparto_id': repartoId,
+            'tienda_id': tiendaId,
+            'ruta_storage': ruta,
+            'num_bultos': numBultos,
+          })
+          .select('id, ruta_storage, creado_en, num_bultos')
+          .single(),
+    );
   }
+
+  /// Descarga una foto ya guardada (para verla).
+  Future<Uint8List> descargarFoto(String ruta) => _db.storage.from('entregas').download(ruta);
 }
 
 final repartidorRepositoryProvider = Provider<RepartidorRepository>(
